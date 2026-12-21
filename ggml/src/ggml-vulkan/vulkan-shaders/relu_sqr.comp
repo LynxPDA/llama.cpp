@@ -1,0 +1,34 @@
+#version 450
+
+#include "types.glsl"
+#include "generic_unary_head.glsl"
+
+// LLM_FFN_RELU_SQR: relu(tanh(x * param1) * param2)^2 in one pass, with the unfused shaders' f32 expressions
+// (scale, tanh, scale, relu, sqr). param1 = 1/limit, param2 = limit; both scales have a zero bias.
+
+const uint num_threads = 128;
+
+layout(local_size_x = num_threads, local_size_y = 1, local_size_z = 1) in;
+
+float relu_sqr_tanh(float x) {
+    return 1.0f - 2.0f / (exp(2.0f*x) + 1.0f);
+}
+
+void main() {
+    uint idx = get_idx();
+
+    // num_threads * num_iter must equal 512, to match the wg_denoms and get_idx calculation
+    const uint num_iter = 4;
+
+    [[unroll]] for (uint i = 0; i < num_iter; ++i) {
+        if (idx >= p.ne) {
+            continue;
+        }
+
+        const float x = float(data_a[get_aoffset() + src0_idx(idx)]);
+        const float t = relu_sqr_tanh(x * p.param1);
+        const float r = max(t * p.param2, 0.0f);
+        data_d[get_doffset() + dst_idx(idx)] = D_TYPE(r * r);
+        idx += num_threads;
+    }
+}

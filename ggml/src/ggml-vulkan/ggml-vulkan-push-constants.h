@@ -46,6 +46,21 @@ struct vk_mat_vec_push_constants {
     uint32_t broadcast3;
 };
 
+// matmul with a tiny inner dimension (e.g. the 3-stream hyper-connection mixing of NemoChonk, K = 3)
+struct vk_mat_mat_small_k_push_constants {
+    uint32_t K;
+    uint32_t M;
+    uint32_t N;
+    uint32_t s01;       // row stride of src0 in elements
+    uint32_t s11;       // row stride of src1 in elements
+    uint32_t sd1;       // row stride of dst in elements
+    uint32_t a_offset;  // misalignment offsets in elements
+    uint32_t b_offset;
+    uint32_t d_offset;
+};
+
+static_assert(sizeof(vk_mat_mat_small_k_push_constants) <= 128, "sizeof(vk_mat_mat_small_k_push_constants) must be <= 128");
+
 struct vk_mat_vec_p021_push_constants {
     uint32_t ncols_x;
     uint32_t nrows_x;
@@ -1112,6 +1127,15 @@ template <typename T> void init_pushconst_tensor_offsets(ggml_backend_vk_context
     GGML_ASSERT(!src2 || get_misalign_bytes(ctx, src2) == 0);
     GGML_ASSERT(!src3 || get_misalign_bytes(ctx, src3) == 0);
     GGML_ASSERT(!dst  || get_misalign_bytes(ctx, dst) == 0);
+}
+
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_mat_mat_small_k_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    p.a_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+    p.b_offset = get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type);
+    p.d_offset = get_misalign_bytes(ctx, dst) / ggml_type_size(dst->type);
+
+    GGML_UNUSED(src2);
+    GGML_UNUSED(src3);
 }
 
 template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_mat_vec_p021_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {

@@ -4464,6 +4464,43 @@ struct test_situ : public test_case {
     }
 };
 
+// LLM_FFN_RELU_SQR: relu(tanh(x/limit)*limit)^2 (build_relu_clamp + sqr), the Vulkan RELU_SQR fusion
+struct test_relu_clamp_sqr : public test_case {
+    const int n, tokens;
+    const float limit;
+    // limit < 0: no clamp (plain relu + sqr), the chain the fusion must not claim
+    test_relu_clamp_sqr(int n, int tokens, float limit) : n(n), tokens(tokens), limit(limit) {}
+    std::string op_desc(ggml_tensor *) override { return "RELU_SQR"; }
+    std::string vars() override { return VARS_TO_STR3(n, tokens, limit); }
+    bool run_whole_graph() override { return true; }
+    bool use_scheduler_allocation() override { return true; }
+    // GGML_VK_TEST_REQUIRE_RELU_SQR=1: the chain runs as one fused dispatch
+    bool checks_engagement() override { return true; }
+    bool verify_engagement(ggml_backend_t backend, std::string & msg) override {
+        if (engagement_required(backend, "GGML_VK_TEST_REQUIRE_RELU_SQR", "RELU_SQR")) {
+            const int64_t expect = limit > 0 ? 1 : 0;
+            if (dispatch_census_count(backend, "RELU_SQR") != expect) {
+                msg = "RELU_SQR dispatches: " + std::to_string(dispatch_census_count(backend, "RELU_SQR"));
+                return false;
+            }
+        }
+        return true;
+    }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, tokens);
+        if (limit > 0) {
+            x = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, x, 1.0f/limit)), limit);
+        }
+        x = ggml_relu(ctx, x);
+        return ggml_sqr(ctx, x);
+    }
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            init_tensor_uniform(t, -16.0f, 16.0f);
+        }
+    }
+};
+
 struct test_hc_combine_norm_inject : public test_case {
     const int embd, hc, tokens;
     ggml_tensor * out_res = nullptr, * out_norm = nullptr, * out_inj = nullptr;
@@ -8825,6 +8862,22 @@ struct test_mul_mat : public test_case {
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
         return ggml_op_name(GGML_OP_MUL_MAT);
+    }
+};
+
+// the tiny-K MUL_MAT path (NemoChonk hyper-connection mixing, K = 3): GGML_VK_TEST_REQUIRE_SMALL_K=1 asserts it engaged
+struct test_mul_mat_small_k : public test_mul_mat {
+    test_mul_mat_small_k(ggml_type type_a, int64_t m, int64_t n, int64_t k) : test_mul_mat(type_a, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}) {}
+    bool checks_engagement() override { return true; }
+    bool verify_engagement(ggml_backend_t backend, std::string & msg) override {
+        if (engagement_required(backend, "GGML_VK_TEST_REQUIRE_SMALL_K", "path:MUL_MAT_SMALL_K")) {
+            const int64_t c = dispatch_census_count(backend, "path:MUL_MAT_SMALL_K");
+            if (c < 0 || c <= 0) {
+                msg = "MUL_MAT_SMALL_K dispatches: " + std::to_string(c);
+                return false;
+            }
+        }
+        return true;
     }
 };
 
@@ -16638,6 +16691,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
         test_cases.emplace_back(new test_situ(1152, 8, 512, signs));
     }
+    for (int tokens : {1, 7, 512}) {
+        test_cases.emplace_back(new test_relu_clamp_sqr(4096, tokens, 16.0f));
+    }
+    test_cases.emplace_back(new test_relu_clamp_sqr(4096, 7, -1.0f));   // no clamp: relu only, not fused
     for (bool flat : {false, true}) {
         for (int tokens : {1, 7, 2048}) {
             test_cases.emplace_back(new test_cont_sigmoid_mul(256, 24, tokens, flat));
@@ -18402,6 +18459,24 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 128, 8, true,  2304, n, 2304));
             test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 128, 8, false, 2304, n, 1152));
         }
+    }
+
+    // tiny K (1..8) and M (1..16): the small-K mul_mat path (NemoChonk's hyper-connection mixing, K = 3)
+    for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
+        for (int64_t k : {1, 2, 3, 5, 8}) {
+            for (int64_t m : {1, 3, 16}) {
+                for (int64_t n : {1, 7, 3072}) {
+                    if (type_a == GGML_TYPE_BF16 && n == 1) {
+                        continue;   // NMSE is not stable with one output
+                    }
+                    test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
+                }
+            }
+        }
+    }
+    for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
+        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 3, 100003, 3, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat_small_k(type_a, 3, 2048, 3));
     }
 
     // small K at batch > 8, e.g. LoRA B matrices with K = rank
@@ -22539,6 +22614,7 @@ static std::vector<census_case> make_census_cases_vulkan() {
     add("TOPK_MOE_SIGMOID_NORM_BIAS",  new test_topk_moe({ 32, 22, 1, 1 }, 8, true,  true,  GATING_FUNC_SIGMOID), "TOPK_MOE_SIGMOID_NORM_BIAS/11=1");
     add("TOPK_MOE_SQRT_SOFTPLUS_NORM_BIAS", new test_topk_moe({ 32, 22, 1, 1 }, 8, true, true, GATING_FUNC_SQRT_SOFTPLUS), "TOPK_MOE_SQRT_SOFTPLUS_NORM_BIAS/12=1");
     add("TOPK_MOE_EARLY_SOFTMAX_NORM", new test_topk_moe({ 32, 22, 1, 1 }, 8, true,  false, GATING_FUNC_SOFTMAX, 2.0f), "TOPK_MOE_EARLY_SOFTMAX_NORM/11=1");
+    add("RELU_SQR",            new test_relu_clamp_sqr(4096, 7, 16.0f), "RELU_SQR/5=1");
     return cases;
 }
 

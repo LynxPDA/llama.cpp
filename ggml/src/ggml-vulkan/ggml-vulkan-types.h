@@ -899,6 +899,7 @@ struct vk_device_struct {
 
     vk_pipeline pipeline_mul_mat_vec_p021_f16_f32[p021_max_gqa_ratio];
     vk_pipeline pipeline_mul_mat_vec_nc_f16_f32;
+    vk_pipeline pipeline_mul_mat_small_k[3];   // [F32, F16, BF16] weights, tiny K (hyper-connection mixing)
     vk_pipeline pipeline_get_rows[GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_f32[GGML_TYPE_COUNT];
     vk_pipeline pipeline_get_rows_back_f32;
@@ -1015,6 +1016,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_swiglu_oai[2];
     vk_pipeline pipeline_loop_ctrl_f32;   // LOOP_CTRL: Inkling 2's loop controller mix
     vk_pipeline pipeline_situ_f32[2];   // [with the per-channel signs MUL]
+    vk_pipeline pipeline_relu_sqr_f32;   // RELU_SQR: LLM_FFN_RELU_SQR relu(tanh(x/limit)*limit)^2
     vk_pipeline pipeline_swiglu_clamp[2];
     vk_pipeline pipeline_geglu_erf[2];
     vk_pipeline pipeline_geglu_quick[2];
@@ -1182,6 +1184,7 @@ struct vk_device_struct {
     bool disable_graph_optimize;
     bool xe_fa_support {};
     bool disable_narrow_mul_mat;
+    bool disable_small_k_mul_mat;
 
     std::unique_ptr<vk_memory_logger> memory_logger;
 
@@ -1533,6 +1536,7 @@ struct ggml_backend_vk_context {
     bool fused_mix_sum {};             // MULTI_ADD_W: k weighted MULs + their ADD chain as one multi_add_w pass
     bool fused_loop_ctrl {};           // LOOP_CTRL: TANH, MUL, TANH, MUL, SUB, ADD as one loop_ctrl pass
     bool fused_situ {};                // SITU(_SIGNS): the SITU expert activation chain as one situ.comp pass
+    bool fused_relu_sqr {};            // RELU_SQR: SCALE, TANH, SCALE, RELU, SQR as one relu_sqr.comp pass
     bool fused_mmid_pair_glu_f32 {};   // ... its f32 chain: MUL_MAT_ID x 2 + an f32 SWIGLU
     bool fused_hc_post_norm_inj {};  // HC_POST_NORM_GATE_CPY + RESHAPE + MUL_MAT: the norm kernel also computes the inject
     int fused_hc_moe_epi {};   // HC_MOE_EPI: number of ADD nodes (routed slot adds + the shared-expert add) in front of the HC post norm chain

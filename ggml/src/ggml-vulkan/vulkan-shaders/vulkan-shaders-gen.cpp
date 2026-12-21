@@ -1049,6 +1049,11 @@ void process_shaders() {
     string_to_spv("mul_mat_vec_p021_f16_f32",              "mul_mat_vec_p021.comp", {{"A_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"B_TYPE", "float"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}});
     string_to_spv("mul_mat_vec_nc_f16_f32", "mul_mat_vec_nc.comp", {{"A_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"B_TYPE", "float"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}});
 
+    // tiny-K mul_mat (hyper-connection mixing of NemoChonk, K = 3)
+    string_to_spv("mul_mat_small_k_f32",  "mul_mat_small_k.comp", {{"A_TYPE", "float"},     {"DATA_A_F32",  "1"}});
+    string_to_spv("mul_mat_small_k_f16",  "mul_mat_small_k.comp", {{"A_TYPE", "float16_t"}, {"DATA_A_F16",  "1"}});
+    string_to_spv("mul_mat_small_k_bf16", "mul_mat_small_k.comp", {{"A_TYPE", "uint16_t"},  {"DATA_A_BF16", "1"}});
+
     // Norms
     string_to_spv("norm_f32", "norm.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"D_TYPE", "float"}}));
     string_to_spv("group_norm_f32", "group_norm.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"D_TYPE", "float"}}));
@@ -1279,6 +1284,7 @@ void process_shaders() {
     string_to_spv("swiglu_oai_f32", "swiglu_oai.comp",  {{"A_TYPE", "float"},       {"D_TYPE", "float"}});
     string_to_spv("situ_f32",       "situ.comp",        {{"A_TYPE", "float"},       {"D_TYPE", "float"}});
     string_to_spv("loop_ctrl_f32",  "loop_ctrl.comp",   {});
+    string_to_spv("relu_sqr_f32",   "relu_sqr.comp",    {{"A_TYPE", "float"},       {"D_TYPE", "float"},       {"FLOAT_TYPE", "float"}});
     string_to_spv("swiglu_clamp_f16", "swiglu_clamp.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"D_F16", "1"}});
     string_to_spv("swiglu_clamp_f32", "swiglu_clamp.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"}});
     string_to_spv("geglu_erf_f16",  "geglu_erf.comp",   {{"A_TYPE", "float16_t"},   {"D_TYPE", "float16_t"}, {"D_F16", "1"}});

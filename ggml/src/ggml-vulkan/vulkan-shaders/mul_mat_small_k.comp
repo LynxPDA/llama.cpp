@@ -1,0 +1,64 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+#include "types.glsl"
+
+// dst[m, n] = sum_k a[m, k] * b[k, n] for a tiny K (e.g. the hyper-connection mixing of NemoChonk, K = 3).
+// One invocation per column n, the K values of b stay in registers. The mat-vec kernels run one workgroup per
+// column, which leaves most of the group idle when K is this small.
+
+#define SMALL_K_MAX_K 8
+#define SMALL_K_MAX_M 16
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout (push_constant) uniform parameter {
+    uint K;
+    uint M;
+    uint N;
+    uint s01;       // row stride of a in elements
+    uint s11;       // row stride of b in elements
+    uint sd1;       // row stride of dst in elements
+    uint a_offset;  // misalignment offsets in elements
+    uint b_offset;
+    uint d_offset;
+} p;
+
+layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
+layout (binding = 1) readonly buffer B {float data_b[];};
+layout (binding = 2) writeonly buffer D {float data_d[];};
+
+#if defined(DATA_A_F16)
+float load_a(uint i) { return float(data_a[i]); }
+#elif defined(DATA_A_BF16)
+float load_a(uint i) { return bf16_to_fp32(uint32_t(data_a[i])); }
+#else
+float load_a(uint i) { return data_a[i]; }
+#endif
+
+void main() {
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint n = gl_GlobalInvocationID.x; n < p.N; n += stride) {
+        float y[SMALL_K_MAX_K];
+        [[unroll]] for (uint k = 0; k < SMALL_K_MAX_K; ++k) {
+            y[k] = k < p.K ? data_b[p.b_offset + n * p.s11 + k] : 0.0f;
+        }
+
+        const uint abase = p.a_offset;
+        const uint dbase = p.d_offset + n * p.sd1;
+        [[unroll]] for (uint m = 0; m < SMALL_K_MAX_M; ++m) {
+            if (m >= p.M) {
+                break;
+            }
+            float acc = 0.0f;
+            const uint arow = abase + m * p.s01;
+            [[unroll]] for (uint k = 0; k < SMALL_K_MAX_K; ++k) {
+                if (k < p.K) {
+                    acc += load_a(arow + k) * y[k];
+                }
+            }
+            data_d[dbase + m] = acc;
+        }
+    }
+}
