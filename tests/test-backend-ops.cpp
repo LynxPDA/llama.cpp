@@ -18474,10 +18474,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             }
         }
     }
-    for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
+    // the small-K path only covers what the mat-vec kernels run: BF16 swaps to mat-mat at n > max_cols
+    for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16}) {
         test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 3, 100003, 3, {1, 1}, {1, 1}));
         test_cases.emplace_back(new test_mul_mat_small_k(type_a, 3, 2048, 3));
     }
+    test_cases.emplace_back(new test_mul_mat_small_k(GGML_TYPE_F32, 3, 2048, 1));
+    test_cases.emplace_back(new test_mul_mat_small_k(GGML_TYPE_BF16, 3, 7, 3));
 
     // small K at batch > 8, e.g. LoRA B matrices with K = rank
     for (ggml_type type_a : {GGML_TYPE_F16, GGML_TYPE_F32, GGML_TYPE_BF16}) {

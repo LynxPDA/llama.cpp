@@ -9951,6 +9951,10 @@ static bool ggml_vk_should_use_small_k_mul_mat(const ggml_backend_vk_context * c
     if (ctx->device->disable_small_k_mul_mat || ctx->num_additional_fused_ops != 0) {
         return false;
     }
+    // a hinted node takes its own path (fwht, exact batch) with its own arithmetic
+    if (ggml_get_op_params_i32(dst, 1) != GGML_HINT_NONE) {
+        return false;
+    }
     const int idx = src0->type == GGML_TYPE_F32 ? 0 : src0->type == GGML_TYPE_F16 ? 1 : src0->type == GGML_TYPE_BF16 ? 2 : -1;
     if (idx < 0 || ctx->device->pipeline_mul_mat_small_k[idx] == nullptr) {
         return false;
@@ -9958,17 +9962,25 @@ static bool ggml_vk_should_use_small_k_mul_mat(const ggml_backend_vk_context * c
     if (src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
         return false;
     }
-    if (src0->ne[0] < 1 || src0->ne[0] > 8 || src0->ne[1] > 16) {
+    // K > 4 sums partial lanes in the mat-vec kernel, so only K <= 4 keeps its arithmetic
+    if (src0->ne[0] < 1 || src0->ne[0] > 4 || src0->ne[1] > 16) {
+        return false;
+    }
+    // only replace the mat-vec kernels: beyond max_cols on both sides the mat-mat tile path runs instead
+    const bool plain_mv = dst->ne[1] <= ggml_vk_mul_mat_vec_max_cols(ctx->device);
+    const bool swapped_mv = (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) &&
+                            dst->ne[0] <= mul_mat_vec_max_cols && dst->ne[1] > mul_mat_vec_max_cols;
+    if (!plain_mv && !swapped_mv) {
         return false;
     }
     if (src0->ne[2] != 1 || src0->ne[3] != 1 || src1->ne[2] != 1 || src1->ne[3] != 1) {
         return false;
     }
-    // elements along K must be contiguous, rows and columns may be strided
-    if (src0->nb[0] != ggml_type_size(src0->type) || src1->nb[0] != sizeof(float) || dst->nb[0] != sizeof(float)) {
+    if (!ggml_is_contiguous(src0) || !ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) {
         return false;
     }
-    if (src0->nb[1] % ggml_type_size(src0->type) != 0 || src1->nb[1] % sizeof(float) != 0 || dst->nb[1] % sizeof(float) != 0) {
+    // the swapped mat-vec branch it replaces requires aligned buffers; misaligned ones take mat-mat
+    if (get_misalign_bytes(ctx, src0) != 0 || get_misalign_bytes(ctx, src1) != 0 || get_misalign_bytes(ctx, dst) != 0) {
         return false;
     }
     return true;

@@ -6,9 +6,10 @@
 
 // dst[m, n] = sum_k a[m, k] * b[k, n] for a tiny K (e.g. the hyper-connection mixing of NemoChonk, K = 3).
 // One invocation per column n, the K values of b stay in registers. The mat-vec kernels run one workgroup per
-// column, which leaves most of the group idle when K is this small.
+// column, which leaves most of the group idle when K is this small. K <= 4 keeps the mat-vec arithmetic,
+// and the host only routes shapes the mat-vec kernels would run (beyond max_cols both sides it is mat-mat).
 
-#define SMALL_K_MAX_K 8
+#define SMALL_K_MAX_K 4
 #define SMALL_K_MAX_M 16
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -37,11 +38,36 @@ float load_a(uint i) { return bf16_to_fp32(uint32_t(data_a[i])); }
 float load_a(uint i) { return data_a[i]; }
 #endif
 
+// Same arithmetic as the mat-vec kernel this path replaces (mul_mat_vec.comp, K_PER_ITER == 4),
+// bit for bit. The kernel accumulates into temp = 0: the last product is added with fma, the
+// others with dot(), and the sum into 0 turns a -0 result into +0. RADV lowers K >= 3 to a
+// fma chain from the last product to the first: fma(a0, b0, fma(a1, b1, ... a[K-1]*b[K-1])).
+// precise stops RADV from reassociating that chain; y[SMALL_K_MAX_K] is the runtime zero of k >= K.
+float small_k_dot(const uint arow, const float y[SMALL_K_MAX_K + 1]) {
+    const float a0 = load_a(arow);
+    if (p.K == 1) {
+        return fma(a0, y[0], y[1]);
+    }
+    if (p.K == 2) {
+        precise const float p0 = a0 * y[0];
+        return fma(load_a(arow + 1), y[1], p0 + y[SMALL_K_MAX_K]);
+    }
+    precise float acc = load_a(arow + p.K - 1) * y[p.K - 1];
+    if (p.K > 2) {
+        acc = fma(load_a(arow + p.K - 2), y[p.K - 2], acc);
+    }
+    if (p.K > 3) {
+        acc = fma(load_a(arow + 1), y[1], acc);
+    }
+    acc = fma(a0, y[0], acc);
+    return acc + y[SMALL_K_MAX_K];
+}
+
 void main() {
     const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     for (uint n = gl_GlobalInvocationID.x; n < p.N; n += stride) {
-        float y[SMALL_K_MAX_K];
-        [[unroll]] for (uint k = 0; k < SMALL_K_MAX_K; ++k) {
+        float y[SMALL_K_MAX_K + 1];
+        [[unroll]] for (uint k = 0; k <= SMALL_K_MAX_K; ++k) {
             y[k] = k < p.K ? data_b[p.b_offset + n * p.s11 + k] : 0.0f;
         }
 
@@ -51,14 +77,7 @@ void main() {
             if (m >= p.M) {
                 break;
             }
-            float acc = 0.0f;
-            const uint arow = abase + m * p.s01;
-            [[unroll]] for (uint k = 0; k < SMALL_K_MAX_K; ++k) {
-                if (k < p.K) {
-                    acc += load_a(arow + k) * y[k];
-                }
-            }
-            data_d[dbase + m] = acc;
+            data_d[dbase + m] = small_k_dot(abase + m * p.s01, y);
         }
     }
 }
