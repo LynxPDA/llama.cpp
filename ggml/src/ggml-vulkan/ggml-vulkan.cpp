@@ -5092,11 +5092,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             CREATE_SEL_GATHER(GGML_TYPE_Q5_1, q5_1)
             CREATE_SEL_GATHER(GGML_TYPE_IQ4_NL, iq4_nl)
 #undef CREATE_SEL_GATHER
-            static const char * sel_names[3] = { "flash_attn_sel_f16_gqa4", "flash_attn_sel_f16_gqa8", "flash_attn_sel_f16_gqa12" };
-            for (uint32_t i = 0; i < 3; ++i) {
+            static const char * sel_names[4] = { "flash_attn_sel_f16_gqa4", "flash_attn_sel_f16_gqa8", "flash_attn_sel_f16_gqa12", "flash_attn_sel_f16_gqa16" };
+            for (uint32_t i = 0; i < 4; ++i) {
                 const uint32_t gqa = 4 * (i + 1);
                 // shared memory: Q (1 KiB per head), a K and a V block (16 KiB each), P and the block's keys:
-                // 46,720 bytes at GQA 12 (the selection row is read from the pre-pass output, not kept here)
+                // 46,720 bytes at GQA 12 and 51,328 at GQA 16 (the selection row is read from the pre-pass output, not kept here)
                 const uint32_t sel_shmem = 4 * gqa * 256 + 2 * 2 * 256 * 32 + 4 * gqa * 32 + 4 * 32;
                 if (64 * gqa <= device->properties.limits.maxComputeWorkGroupInvocations &&
                     sel_shmem <= device->properties.limits.maxComputeSharedMemorySize) {
@@ -5111,8 +5111,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             if (device->subgroup_ballot && device->coopmat_support && device->coopmat_support_16x16x16_f32acc &&
                 device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_RDNA3 &&
                 device->driver_id == vk::DriverId::eMesaRadv) {
-                static const char * sel_cm_names[3] = { "flash_attn_sel_cm_f16_gqa4", "flash_attn_sel_cm_f16_gqa8", "flash_attn_sel_cm_f16_gqa12" };
-                for (uint32_t i = 0; i < 3; ++i) {
+                static const char * sel_cm_names[4] = { "flash_attn_sel_cm_f16_gqa4", "flash_attn_sel_cm_f16_gqa8", "flash_attn_sel_cm_f16_gqa12", "flash_attn_sel_cm_f16_gqa16" };
+                for (uint32_t i = 0; i < 4; ++i) {
                     ggml_vk_create_pipeline(device, device->pipeline_flash_attn_sel_cm_f16[i],
                         sel_cm_names[i], flash_attn_sel_cm_f16_len, flash_attn_sel_cm_f16_data, "main", 5,
                         sizeof(vk_op_flash_attn_sel_push_constants), {1, 1, 1}, {4 * (i + 1)}, 1, true, true, 64);
@@ -11378,6 +11378,7 @@ static vk_pipeline ggml_vk_flash_attn_sel_pipeline(const vk_device & device, con
         case 4:  return device->pipeline_flash_attn_sel_f16[0];
         case 8:  return device->pipeline_flash_attn_sel_f16[1];
         case 12: return device->pipeline_flash_attn_sel_f16[2];
+        case 16: return device->pipeline_flash_attn_sel_f16[3];
         default: return nullptr;
     }
 }

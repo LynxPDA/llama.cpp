@@ -40,15 +40,18 @@ static bool qsa_text_pos(const llama_ubatch & u, uint32_t i) {
 // llama_memory_hybrid_idx
 //
 
-// can dev run maskless selected-key attention with the shapes of QSA layer il? (a probe op, as for weight buffer types)
+// can dev run maskless selected-key attention with the shapes of a sparse attention layer il? (a probe op, as for
+// weight buffer types). QSA layers select blocks of dsv4_compress_ratios cells; NemoChonk selects plain cells.
 static bool qsa_selected_key_supported(ggml_backend_dev_t dev, const llama_hparams & hp, int il, ggml_type type_k, ggml_type type_v) {
     ggml_init_params params = { 8*ggml_tensor_overhead(), nullptr, true };
     ggml_context_ptr ctx { ggml_init(params) };
     const int64_t d     = hp.n_embd_head_k();
-    const int64_t n_sel = hp.indexer_top_k + hp.dsv4_compress_ratios[il] - 1;
+    const int64_t ratio = hp.dsv4_compress_ratios[il];
+    const int64_t n_sel = hp.indexer_top_k + (ratio > 0 ? ratio - 1 : 0);
+    const int64_t n_kv  = (ratio > 0 ? 4 : 2) * n_sel;
     ggml_tensor * q   = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F32, d, 1, hp.n_head(il), 1);
-    ggml_tensor * k   = ggml_new_tensor_4d(ctx.get(), type_k, d, 4*n_sel, hp.n_head_kv(il), 1);
-    ggml_tensor * v   = ggml_new_tensor_4d(ctx.get(), type_v, d, 4*n_sel, hp.n_head_kv(il), 1);
+    ggml_tensor * k   = ggml_new_tensor_4d(ctx.get(), type_k, d, n_kv, hp.n_head_kv(il), 1);
+    ggml_tensor * v   = ggml_new_tensor_4d(ctx.get(), type_v, d, n_kv, hp.n_head_kv(il), 1);
     ggml_tensor * ids = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_I32, n_sel, 1, 1, 1);
     ggml_tensor * fa  = ggml_flash_attn_ext(ctx.get(), q, k, v, nullptr, 1.0f, 0.0f, 0.0f);
     ggml_flash_attn_ext_add_top_k(fa, ids, 0);
@@ -114,9 +117,11 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
         // (ggml-cuda: the HIP QSA kernels on RDNA3.5, Vulkan: flash_attn_sel), probed with f16 K/V (the kernels exist)
         // and with the cache's K/V types (they read this cache)
         const bool kv_f16 = type_k == GGML_TYPE_F16 && type_v == GGML_TYPE_F16;
+        const bool nemochonk = model.arch == LLM_ARCH_NEMOCHONK;
         bool all = true, all_typed = true, any = false;
         for (int il = 0; il < (int) model.hparams.n_layer_all; ++il) {
-            if (!model.hparams.has_kv(il) || !filter_idx(il) || model.hparams.dsv4_compress_ratios[il] <= 0) { continue; }
+            if (!model.hparams.has_kv(il) || !filter_idx(il)) { continue; }
+            if (!nemochonk && model.hparams.dsv4_compress_ratios[il] <= 0) { continue; }
             any = true;
             all = all && qsa_selected_key_supported(model.dev_layer(il), model.hparams, il, GGML_TYPE_F16, GGML_TYPE_F16);
             all_typed = all_typed && (kv_f16 || qsa_selected_key_supported(model.dev_layer(il), model.hparams, il, type_k, type_v));

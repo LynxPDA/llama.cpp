@@ -3638,7 +3638,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * v_mla, // TODO: remove
             float     kq_scale,
             int       il,
-        ggml_tensor * mask) const {
+        ggml_tensor * mask,
+        ggml_tensor * top_k) const {
     const llm_arch arch = model.arch;
     GGML_ASSERT(v_mla == nullptr);
 
@@ -3685,9 +3686,19 @@ ggml_tensor * llm_graph_context::build_attn(
     }
 
     auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
+    ggml_tensor * sel = top_k;
+    if (sel) {
+        if (cparams.training) {
+            kq_mask = build_top_k_mask(kq_mask, sel, il);
+            sel = nullptr;
+        } else {
+            GGML_ASSERT(cparams.flash_attn);
+            kq_mask = nullptr;
+        }
+    }
     const auto & kv_rows = inp->self_attn_mask.rows;
 
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il, nullptr, 0, inp->causal_prefix);
+    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il, sel, 0, inp->causal_prefix);
     cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
     cb(cur, "kqv_out", il);
 

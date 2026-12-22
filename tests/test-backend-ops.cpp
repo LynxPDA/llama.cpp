@@ -14604,6 +14604,89 @@ struct test_qsa_decode_maskless : public test_qsa_prefill_maskless {
     std::string op_desc(ggml_tensor *) override { return "QSA_DECODE_MASKLESS"; }
 };
 
+// NemoChonk sparse attention: 16 query heads over one K/V head, head size 256, and the selection chain the model
+// builds from its causal mask and the indexer's top-k cells (view, gather, step, scale_bias, mul, cast).
+struct test_nemochonk_maskless : public test_case {
+    const int queries, keys, selected, streams;
+    ggml_tensor * q = nullptr, * k = nullptr, * v = nullptr, * mask = nullptr, * scores = nullptr;
+    test_nemochonk_maskless(int queries, int keys, int selected=2048, int streams=1)
+        : queries(queries), keys(keys), selected(selected), streams(streams) {}
+    std::string op_desc(ggml_tensor *) override { return "NEMOCHONK_MASKLESS"; }
+    std::string vars() override { return VARS_TO_STR4(queries, keys, selected, streams); }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 256, 16, queries, streams);
+        q = ggml_permute(ctx, q, 0, 2, 1, 3);
+        k = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, 256, 1, keys, streams);
+        k = ggml_permute(ctx, k, 0, 2, 1, 3);
+        v = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, 256, 1, keys, streams);
+        v = ggml_permute(ctx, v, 0, 2, 1, 3);
+        mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, keys, queries, 1, streams);
+        scores = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, keys, queries, 1, streams);
+        auto * indices = ggml_top_k(ctx, scores, selected);
+        auto * ids = ggml_reshape_4d(ctx, indices, selected, queries, streams, 1);
+        auto * mask_rows = ggml_view_4d(ctx, mask, 1, mask->ne[0], queries, streams, mask->nb[0], mask->nb[1], mask->nb[3], 0);
+        auto * picked = ggml_get_rows(ctx, mask_rows, ids);
+        auto * valid = ggml_step(ctx, ggml_scale_bias(ctx, picked, 1.0f, 1.0f));
+        auto * ids4 = ggml_reshape_4d(ctx, indices, 1, selected, queries, streams);
+        auto * cells = ggml_scale_bias(ctx, ggml_cast(ctx, ids4, GGML_TYPE_F32), 1.0f, 1.0f);
+        cells = ggml_mul(ctx, cells, valid);
+        cells = ggml_cast(ctx, ggml_scale_bias(ctx, cells, 1.0f, -1.0f), GGML_TYPE_I32);
+        cells = ggml_reshape_4d(ctx, cells, selected, queries, 1, streams);
+        auto * out = ggml_flash_attn_ext(ctx, q, k, v, nullptr, 1.0f/sqrtf(256.0f), 0.0f, 0.0f);
+        ggml_flash_attn_ext_add_top_k(out, cells, 0);
+        ggml_prec_set_acc(out, GGML_PREC_F32);
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override {
+        for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->op == GGML_OP_NONE && t != mask && t != scores) init_tensor_uniform(t);
+        }
+        // causal mask: query q sees cells 0..q. Scores decline with the key, so the top-k takes the newest visible
+        // cells, and hidden cells (score -1e30) only fill the row when there are fewer visible cells than k.
+        std::vector<ggml_fp16_t> m(ggml_nelements(mask));
+        std::vector<float> s(ggml_nelements(scores));
+        for (int st = 0; st < streams; ++st) for (int qi = 0; qi < queries; ++qi) {
+            for (int kk = 0; kk < keys; ++kk) {
+                const bool vis = kk <= qi;
+                m[(size_t(st)*queries + qi)*keys + kk] = ggml_fp32_to_fp16(vis ? 0.0f : -INFINITY);
+                s[(size_t(st)*queries + qi)*keys + kk] = vis ? float(kk + 1) : -1e30f;
+            }
+        }
+        ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
+        ggml_backend_tensor_set(scores, s.data(), 0, ggml_nbytes(scores));
+    }
+    double err(const float * actual, const float * cpu, size_t n) override {
+        const auto qv = tensor_to_float(q), kv = tensor_to_float(k), vv = tensor_to_float(v);
+        std::vector<float> reference(n);
+        for (int st = 0; st < streams; ++st) for (int query = 0; query < queries; ++query) {
+            const int nvis = query + 1;
+            const int lo = std::max(0, nvis - selected);
+            for (int head = 0; head < 16; ++head) {
+                std::vector<double> scores(nvis - lo), values(256, 0.0);
+                double maximum = -INFINITY;
+                for (int key = lo; key < nvis; ++key) {
+                    double dot = 0;
+                    for (int d = 0; d < 256; ++d) dot += double(qv[d + 256*(query + queries*(head + 16*st))]) * kv[d + 256*(key + keys*st)];
+                    scores[key - lo] = dot/sqrt(256.0);
+                    maximum = std::max(maximum, scores[key - lo]);
+                }
+                double sum = 0;
+                for (int key = lo; key < nvis; ++key) {
+                    const double weight = std::exp(scores[key - lo] - maximum);
+                    sum += weight;
+                    for (int d = 0; d < 256; ++d) values[d] += weight*vv[d + 256*(key + keys*st)];
+                }
+                for (int d = 0; d < 256; ++d) reference[d + 256*(head + 16*(query + queries*st))] = sum > 0 ? float(values[d]/sum) : 0.0f;
+            }
+        }
+        const double gpu_error = nmse(reference.data(), actual, n), cpu_error = nmse(reference.data(), cpu, n);
+        fprintf(stderr, "NEMOCHONK_MASKLESS_FP64 q=%d keys=%d selected=%d streams=%d gpu=%.9g cpu=%.9g\n", queries, keys, selected, streams, gpu_error, cpu_error);
+        return std::max(gpu_error, cpu_error);
+    }
+};
+
 // Complete-block selection as qwen4exp_select_complete_blocks builds it (512-block budget, ratio 4): the HIP
 // backend fuses the whole subgraph into one kernel; the CPU computes it node by node. Exact integer comparison.
 // qwen4exp complete-block selection after its TOP_K (qwen4exp_select_complete_blocks), the chain Vulkan runs as one
@@ -21092,14 +21175,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_qsa_prefill_maskless(513,4096,2051,8));
     test_cases.emplace_back(new test_qsa_prefill_maskless(2048,131072,2051,8));
     test_cases.emplace_back(new test_qsa_prefill_maskless(513,4096,2051,8,false));
-    for (int ratio : {8,12}) {
+    for (int ratio : {8,12,16}) {
         test_cases.emplace_back(new test_qsa_prefill_maskless(640,4096,2051,ratio,true,0,GGML_TYPE_Q8_0,GGML_TYPE_Q8_0));
         test_cases.emplace_back(new test_qsa_prefill_maskless(640,4096,2051,ratio,true,0,GGML_TYPE_Q8_0,GGML_TYPE_F16));
         test_cases.emplace_back(new test_qsa_prefill_maskless(2048,40064,2051,ratio,true,0,GGML_TYPE_Q8_0,GGML_TYPE_Q8_0));
     }
     // complete-block rows (Flash-Next: 512 blocks of 4 cells + a 3-cell tail, GQA 12): partial and empty rows,
-    // GQA 4 and 8, and deep caches (32k / 64k cells) with scattered picks
-    for (int ratio : {4,8,12}) test_cases.emplace_back(new test_qsa_prefill_maskless(130,4096,2051,ratio,true,40));
+    // GQA 4, 8 and 16, and deep caches (32k / 64k cells) with scattered picks
+    for (int ratio : {4,8,12,16}) test_cases.emplace_back(new test_qsa_prefill_maskless(130,4096,2051,ratio,true,40));
     test_cases.emplace_back(new test_qsa_prefill_maskless(97,4096,2051,12,false,3));
     test_cases.emplace_back(new test_qsa_prefill_maskless(130,32768,2051,12,true,7000));
     test_cases.emplace_back(new test_qsa_prefill_maskless(200,65536,2051,12,true,15000));
@@ -21118,7 +21201,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_qsa_decode_maskless(4,4096,2051,12,true,-1,t,t));    // repeated / negative / out-of-range cells
         test_cases.emplace_back(new test_qsa_prefill_maskless(129,4096,257,12,true,0,t,t));
         test_cases.emplace_back(new test_qsa_prefill_maskless(130,4096,2051,12,true,0,t,t));
-        for (int ratio : {4,8,12}) test_cases.emplace_back(new test_qsa_prefill_maskless(130,4096,2051,ratio,true,40,t,t));
+        for (int ratio : {4,8,12,16}) test_cases.emplace_back(new test_qsa_prefill_maskless(130,4096,2051,ratio,true,40,t,t));
         test_cases.emplace_back(new test_qsa_prefill_maskless(97,4096,2051,12,false,3,t,t));
         test_cases.emplace_back(new test_qsa_prefill_maskless(130,32768,2051,12,true,7000,t,t));
         test_cases.emplace_back(new test_qsa_prefill_maskless(513,4096,2051,12,true,0,t,t));
@@ -21138,6 +21221,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int q : {1,9}) test_cases.emplace_back(new test_qsa_decode_maskless(q,65536,2051,12,true,16000));
     test_cases.emplace_back(new test_qsa_decode_maskless(3,65536,2051,8,false,16000));
     test_cases.emplace_back(new test_qsa_decode_maskless(9,270336,2051,12,true,66000));
+    test_cases.emplace_back(new test_qsa_decode_maskless(9,4096,257,16,true,0));       // GQA 16
+    test_cases.emplace_back(new test_qsa_prefill_maskless(130,4096,2051,16));
+    // NemoChonk: GQA 16 with a single K/V head, head size 256, and the mask-to-cell-list chain
+    test_cases.emplace_back(new test_nemochonk_maskless(1,4096,2048));
+    test_cases.emplace_back(new test_nemochonk_maskless(3,4096,2048));
+    test_cases.emplace_back(new test_nemochonk_maskless(16,4096,2048));
+    test_cases.emplace_back(new test_nemochonk_maskless(130,4096,2048));
+    test_cases.emplace_back(new test_nemochonk_maskless(130,4096,64));
+    test_cases.emplace_back(new test_nemochonk_maskless(8,4096,2048,2));
     test_cases.emplace_back(new test_qsa_prefill(513,4096,2560));
     test_cases.emplace_back(new test_qsa_prefill(513,4096,2561));
     test_cases.emplace_back(new test_qsa_prefill(513,512,17,true,true));
