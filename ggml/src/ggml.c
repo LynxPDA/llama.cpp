@@ -3520,6 +3520,16 @@ void ggml_mul_mat_set_hint(
     ggml_set_op_params_i32(a, 1, hint_i32);
 }
 
+// op_params[1], as for GGML_OP_MUL_MAT (slot 0 is the precision, slot 3 the src1 precision)
+void ggml_mul_mat_id_set_hint(
+        struct ggml_tensor * a,
+        enum ggml_op_hint    hint) {
+    GGML_ASSERT(a->op == GGML_OP_MUL_MAT_ID);
+    GGML_ASSERT(hint == GGML_HINT_NONE || hint == GGML_HINT_EXACT_BATCH);
+
+    ggml_set_op_params_i32(a, 1, (int32_t) hint);
+}
+
 // ggml_mul_mat_id
 
 /*
@@ -5653,6 +5663,16 @@ bool ggml_flash_attn_ext_get_causal_prefix(
     GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
 
     return ggml_get_op_params_i32(a, 5) != 0;
+}
+
+// op_params[7] (0-2: scale, max_bias, logit_softcap; 3: precision; 4: n_kv_max; 5: causal prefix; 6: indexed bias)
+void ggml_flash_attn_ext_set_hint(
+        struct ggml_tensor * a,
+        enum ggml_op_hint    hint) {
+    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
+    GGML_ASSERT(hint == GGML_HINT_NONE || hint == GGML_HINT_EXACT_BATCH);
+
+    ggml_set_op_params_i32(a, 7, (int32_t) hint);
 }
 
 void ggml_flash_attn_ext_add_sinks(

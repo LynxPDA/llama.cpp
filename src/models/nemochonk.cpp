@@ -209,6 +209,37 @@ llama_model_nemochonk::graph::graph(const llm_graph_params & params) :
     res->t_embd = x;
     res->t_logits = build_lora_mm(model.output, x);
     cb(res->t_logits, "result_output", -1);
+
+    ggml_build_forward_expand(gf, res->t_logits);
+
+    // Verify with the same paths as decode (up to eight rows). Exclude parallel one-token decodes.
+    // The single-token step needs only the attention hint to zero hidden V rows.
+    if (cparams.embeddings_nextn && n_tokens <= 8 && ubatch.n_seqs_unq == 1 && (int64_t) n_outputs == n_tokens) {
+        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+            ggml_tensor * node = ggml_graph_node(gf, i);
+            if (n_tokens == 1 && node->op != GGML_OP_FLASH_ATTN_EXT) {
+                continue;
+            }
+            switch (node->op) {
+                case GGML_OP_MUL_MAT:
+                    // HC mixing products have K <= 4 and many columns: keep the small-K path
+                    if (node->op_params[1] == GGML_HINT_NONE && node->src[1]->ne[1] == n_tokens && node->ne[1] == n_tokens) {
+                        ggml_mul_mat_set_hint(node, GGML_HINT_EXACT_BATCH);
+                    }
+                    break;
+                case GGML_OP_MUL_MAT_ID:
+                    if (node->op_params[1] == GGML_HINT_NONE) {
+                        ggml_mul_mat_id_set_hint(node, GGML_HINT_EXACT_BATCH);
+                    }
+                    break;
+                case GGML_OP_FLASH_ATTN_EXT:
+                    ggml_flash_attn_ext_set_hint(node, GGML_HINT_EXACT_BATCH);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybrid * inp) {
