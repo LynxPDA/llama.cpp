@@ -11327,11 +11327,15 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
             attn_data += S_v * H; // advance to next token
 
             if (K > 1) {
+                const int64_t stride = std::max<int64_t>(1, ggml_get_op_params_i32(dst, 1));
                 const int64_t target_slot = n_tokens - 1 - t;
-                if (target_slot >= 0 && target_slot < K) {
-                    float * curr_state_o = state_out_base + target_slot * state_size_per_snap +
-                                     (iv3 * H + iv1) * S_v * S_v;
-                    memcpy(curr_state_o, s_out, S_v * S_v * sizeof(float));
+                if (target_slot >= 0 && target_slot % stride == 0) {
+                    const int64_t slot = target_slot / stride;
+                    if (slot < K) {
+                        float * curr_state_o = state_out_base + slot * state_size_per_snap +
+                                         (iv3 * H + iv1) * S_v * S_v;
+                        memcpy(curr_state_o, s_out, S_v * S_v * sizeof(float));
+                    }
                 }
             }
         }

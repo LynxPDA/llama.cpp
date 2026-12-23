@@ -2526,6 +2526,9 @@ extern "C" {
             struct ggml_tensor  * state,
             int64_t               K);
 
+    // write a snapshot every `stride` tokens instead of every token: slot k is the state k*stride tokens back
+    GGML_API void ggml_gated_delta_net_set_snapshot_stride(struct ggml_tensor * a, int32_t stride);
+
     // DSA lightning indexer
     //
     // q:       [n_embd_idx, n_head_idx, n_batch, ne3 ]

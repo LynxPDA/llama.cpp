@@ -85,7 +85,8 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         ggml_tensor *        g,
         ggml_tensor *        b,
         ggml_tensor *        s,
-        int                  il) {
+        int                  il,
+        int64_t              n_substeps) {
     const auto * mctx_cur   = inp->mctx;
     const auto   kv_head    = mctx_cur->get_head();
     const uint32_t mem_size = mctx_cur->get_size();
@@ -94,10 +95,13 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
     const int64_t H_v          = s->ne[2];
     const int64_t n_seqs       = s->ne[3];
     const int64_t n_seq_tokens = q->ne[2];
+    const int64_t n_tokens     = n_seq_tokens / n_substeps;
+
+    GGML_ASSERT(n_substeps >= 1 && n_seq_tokens % n_substeps == 0);
 
     // after a ubatch wider than n_rs_seq + 1 tokens per sequence the memory refuses a partial rollback (rs_max),
     // so no snapshot slot but the final state is ever read: run the plain scan
-    const bool keep = cparams.n_rs_seq > 0 && n_seq_tokens <= (int64_t) cparams.n_rs_seq + 1;
+    const bool keep = cparams.n_rs_seq > 0 && n_tokens <= (int64_t) cparams.n_rs_seq + 1;
 
     if (!keep) {
         auto attn_out = build_delta_net(q, k, v, g, b, s);
@@ -115,10 +119,16 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
     }
 
     const int64_t D = S_v * S_v * H_v;
-    const int64_t K = cparams.n_rs_seq + 1;
+    const int64_t K_mem = cparams.n_rs_seq + 1;
+    const int64_t n_written = std::min<int64_t>(n_tokens, K_mem);
+    // one snapshot per ubatch token: skip the intermediate substeps
+    const int64_t K = n_written;
 
     // state s is 4D [S_v, S_v, H_v, n_seqs]; K snapshot slots are written into the output.
     ggml_tensor * gdn_out = ggml_gated_delta_net(ctx0, q, k, v, g, b, s, K);
+    if (n_substeps > 1) {
+        ggml_gated_delta_net_set_snapshot_stride(gdn_out, (int32_t) n_substeps);
+    }
     const int64_t attn_score_elems    = S_v * H_v * n_seq_tokens * n_seqs;
     const int64_t state_size_per_snap = S_v * S_v * H_v * n_seqs;
 
@@ -131,9 +141,6 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
     cb(output, "attn_output", il);
 
     const size_t row_size = hparams.n_embd_s() * ggml_element_size(ssm_states_all);
-
-    // op writes the last min(n_seq_tokens, K) snapshots; trailing slots are left unwritten
-    const int64_t n_written = std::min<int64_t>(n_seq_tokens, K);
 
     // write the produced snapshots into the recurrent cache (snapshot slot i -> rollback group i)
     ggml_tensor * src = ggml_view_3d(ctx0, gdn_out,

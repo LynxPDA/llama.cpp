@@ -6567,6 +6567,7 @@ struct ggml_tensor * ggml_gated_delta_net(
     struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
 
     ggml_set_op_params_i32(result, 0, (int32_t) K);
+    ggml_set_op_params_i32(result, 1, 1);
 
     result->op     = GGML_OP_GATED_DELTA_NET;
     result->src[0] = q;
@@ -6577,6 +6578,12 @@ struct ggml_tensor * ggml_gated_delta_net(
     result->src[5] = state;
 
     return result;
+}
+
+void ggml_gated_delta_net_set_snapshot_stride(struct ggml_tensor * a, int32_t stride) {
+    GGML_ASSERT(a->op == GGML_OP_GATED_DELTA_NET);
+    GGML_ASSERT(stride >= 1);
+    ggml_set_op_params_i32(a, 1, stride);
 }
 
 // ggml_lightning_indexer

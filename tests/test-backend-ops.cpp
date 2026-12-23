@@ -7899,11 +7899,15 @@ struct test_gated_delta_net : public test_case {
     const bool    kda;
     const int64_t K; // snapshot slot count: 1 = final-only, >1 = last K states
     const float   g_min; // log-gate range [g_min, -1e-4]: the default -20 forgets within a few tokens
+    const int64_t snap_stride; // write a snapshot every snap_stride tokens (1 = every token)
 
     std::string vars() override {
         std::string s = VARS_TO_STR9(type, head_count, head_size, n_seq_tokens, n_seqs, v_repeat, permuted, kda, K);
         if (g_min != -20.0f) {
             s += "," + VAR_TO_STR(g_min);
+        }
+        if (snap_stride != 1) {
+            s += "," + VAR_TO_STR(snap_stride);
         }
         return s;
     }
@@ -7925,9 +7929,10 @@ struct test_gated_delta_net : public test_case {
 
     test_gated_delta_net(ggml_type type = GGML_TYPE_F32,
             int64_t head_count = 4, int64_t head_size = 16, int64_t n_seq_tokens = 1, int64_t n_seqs = 1,
-            int v_repeat = 1, bool permuted = false, bool kda = false, int64_t K = 1, float g_min = -20.0f)
+            int v_repeat = 1, bool permuted = false, bool kda = false, int64_t K = 1, float g_min = -20.0f,
+            int64_t snap_stride = 1)
         : type(type), head_count(head_count), head_size(head_size), n_seq_tokens(n_seq_tokens), n_seqs(n_seqs),
-          v_repeat(v_repeat), permuted(permuted), kda(kda), K(K), g_min(g_min) {}
+          v_repeat(v_repeat), permuted(permuted), kda(kda), K(K), g_min(g_min), snap_stride(snap_stride) {}
 
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
@@ -7958,6 +7963,9 @@ struct test_gated_delta_net : public test_case {
         q = ggml_l2_norm(ctx, q, 1e-6f);
         k = ggml_l2_norm(ctx, k, 1e-6f);
         ggml_tensor * out   = ggml_gated_delta_net(ctx, q, k, v, g, beta, state, K);
+        if (snap_stride > 1) {
+            ggml_gated_delta_net_set_snapshot_stride(out, (int32_t) snap_stride);
+        }
         return out;
     }
 
@@ -21232,6 +21240,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 8, 128,  4, 1, 1, false, false, /*K=*/4));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64,   4, 2, 1, false, true,  /*K=*/4));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 8, 32,   4, 2, 2, false, true,  /*K=*/4));
+
+    // snapshots every stride tokens (NemoChonk ubatch substeps): slot s is the state s*stride tokens back
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 32,   8, 1, 1, false, false, /*K=*/4, -20.0f, /*snap_stride=*/2));
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 8, 128, 12, 2, 1, false, false, /*K=*/4, -20.0f, /*snap_stride=*/3));
 
     // gdn + cache cpy fusion (K > 1)
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 32,   2, 1, 2));

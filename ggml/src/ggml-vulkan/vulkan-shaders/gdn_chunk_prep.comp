@@ -46,6 +46,7 @@ layout(push_constant) uniform Parameters {
     uint neq1, rq3;
     float scale;
     uint K;
+    uint snap_stride;
     uint nch;
     uint qk_norm;     // q and k arrive un-normalised: x * qk_mul * rsqrt(mean(x^2) + qk_eps) per 128-row (the graph's
     float qk_eps;     // RMS_NORM(eps) -> SCALE(qk_mul) l2 norms, skipped by the host)

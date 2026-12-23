@@ -15145,6 +15145,7 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx, 
 
     // K (snapshot slot count) is an op param; state holds s0 only [S_v, S_v, H, n_seqs].
     const uint32_t K = (uint32_t)ggml_get_op_params_i32(dst, 0);
+    const uint32_t snap_stride = (uint32_t)std::max(1, ggml_get_op_params_i32(dst, 1));
 
     const uint32_t s_off = S_v * H * n_tokens * n_seqs;
 
@@ -15180,7 +15181,8 @@ void ggml_vk_gated_delta_net(ggml_backend_vk_context * ctx, vk_context& subctx, 
         sb1, sb2, sb3,
         neq1, rq3,
         scale,
-        K
+        K,
+        snap_stride
     };
 
     // chunked prefill form (ggml_vk_gdn_chunk_ok): f16 WMMA operands, f32 accumulation, not bit-identical to the sequential

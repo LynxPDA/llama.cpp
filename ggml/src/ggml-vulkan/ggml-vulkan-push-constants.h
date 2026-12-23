@@ -865,6 +865,7 @@ struct vk_op_gated_delta_net_push_constants {
     uint32_t neq1, rq3;
     float scale;
     uint32_t K;
+    uint32_t snap_stride;
 };
 
 // exl3_rotate.comp: strides and offsets in floats

@@ -32,6 +32,7 @@ layout(push_constant) uniform Parameters {
     uint neq1, rq3;
     float scale;
     uint K;
+    uint snap_stride;
 };
 
 layout(binding = 0) readonly  buffer QBuf     { FLOAT_TYPE data_q[];     };
@@ -171,11 +172,15 @@ void main() {
         attn_off += S_V * H;
 
         if (K > 1u) {
+            const uint stride = max(snap_stride, 1u);
             const int target_slot = int(n_tokens) - 1 - int(t);
-            if (target_slot >= 0 && target_slot < int(K)) {
-                const uint slot_base = s_off + uint(target_slot) * state_size_per_snap + state_out_base;
-                [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
-                    data_dst[slot_base + col * S_V + r * LANES_PER_COLUMN + lane] = s_shard[r];
+            if (target_slot >= 0 && uint(target_slot) % stride == 0u) {
+                const uint slot = uint(target_slot) / stride;
+                if (slot < K) {
+                    const uint slot_base = s_off + slot * state_size_per_snap + state_out_base;
+                    [[unroll]] for (uint r = 0; r < ROWS_PER_LANE; r++) {
+                        data_dst[slot_base + col * S_V + r * LANES_PER_COLUMN + lane] = s_shard[r];
+                    }
                 }
             }
         }
